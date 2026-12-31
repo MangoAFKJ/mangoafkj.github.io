@@ -15,14 +15,10 @@ create table if not exists public.swap_people (
   at timestamptz not null default now(), fails int not null default 0, locked timestamptz,
   lead boolean not null default false); -- lead: set by hand in the table editor; may reset passwords and remove players
 
--- Finished trades of the last day, so a trade that both players mark is only counted once.
-create table if not exists public.swap_trades (a text not null, b text not null, give int, got int not null, at timestamptz not null default now());
-
 -- Nobody reads or writes the tables directly; the page only uses the functions below.
 alter table public.swap_config enable row level security;
 alter table public.swap_people enable row level security;
-alter table public.swap_trades enable row level security;
-revoke all on public.swap_config, public.swap_people, public.swap_trades from anon, authenticated;
+revoke all on public.swap_config, public.swap_people from anon, authenticated;
 
 create or replace function public.swap_code_ok(p_code text) returns boolean language sql stable security definer set search_path = '' as
 $$ select exists (select 1 from public.swap_config where lower(code) = lower(trim(p_code))) $$;
@@ -78,41 +74,30 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- Takes one copy of a card out of a list (a list holds a card once per spare copy).
-create or replace function public.swap_less(l int[], n int) returns int[] language sql immutable set search_path = '' as
-$$ select case when n is null or array_position(l, n) is null then l else l[:array_position(l, n) - 1] || l[array_position(l, n) + 1:] end $$;
-
 create or replace function public.swap2_save(p_code text, p_id text, p_token text, p_spare int[], p_need int[]) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare a text := public.swap2_auth(p_code, p_id, p_token); s int[]; n int[];
 begin
   if a <> 'ok' then return jsonb_build_object('error', a); end if;
-  select coalesce(array_agg(x order by x), '{}') into s from (select x, row_number() over (partition by x) c from unnest(p_spare) x where x between 1 and 72) y where c <= 9;
+  select coalesce(array_agg(distinct x), '{}') into s from unnest(p_spare) x where x between 1 and 72;
   select coalesce(array_agg(distinct x), '{}') into n from unnest(p_need) x where x between 1 and 72 and not (x = any (s));
   update public.swap_people set spare = s, need = n, at = now() where id = p_id;
   return jsonb_build_object('ok', true);
 end $$;
 
--- A finished trade: takes one copy off each list. p_give null = a gift received. p_undo puts it back.
+-- A finished trade: updates both lists together. p_give null = a gift received. p_undo puts it back.
 create or replace function public.swap2_done(p_code text, p_id text, p_token text, p_other text, p_give int, p_get int, p_undo boolean default false) returns jsonb language plpgsql security definer set search_path = '' as $$
-declare a text;
+declare a text := public.swap2_auth(p_code, p_id, p_token);
 begin
-  perform pg_advisory_xact_lock(740117);
-  a := public.swap2_auth(p_code, p_id, p_token);
   if a <> 'ok' then return jsonb_build_object('error', a); end if;
   if p_other = p_id or p_get is null or p_get not between 1 and 72 or p_give not between 1 and 72 then return jsonb_build_object('error', 'input'); end if;
   if p_undo then
-    delete from public.swap_trades t where t.ctid = (select x.ctid from public.swap_trades x where x.a = p_id and x.b = p_other and x.got = p_get and x.give is not distinct from p_give order by x.at desc limit 1);
-    if not found then return jsonb_build_object('error', 'input'); end if;
-    update public.swap_people set spare = case when p_give is null then spare else array_append(spare, p_give) end where id = p_id;
-    update public.swap_people set spare = array_append(spare, p_get) where id = p_other;
-    return jsonb_build_object('ok', true);
+    update public.swap_people set need = array_append(array_remove(need, p_get), p_get), spare = case when p_give is null then spare else array_append(array_remove(spare, p_give), p_give) end where id = p_id;
+    update public.swap_people set spare = array_append(array_remove(spare, p_get), p_get), need = case when p_give is null then need else array_append(array_remove(need, p_give), p_give) end where id = p_other;
+  else
+    if not exists (select 1 from public.swap_people where id = p_other and p_get = any (spare)) then return jsonb_build_object('error', 'gone'); end if;
+    update public.swap_people set need = array_remove(need, p_get), spare = array_remove(spare, p_give), at = now() where id = p_id;
+    update public.swap_people set spare = array_remove(spare, p_get), need = array_remove(need, p_give) where id = p_other;
   end if;
-  delete from public.swap_trades where at < now() - interval '1 day';
-  if exists (select 1 from public.swap_trades t where t.a = p_other and t.b = p_id and t.got = p_give and t.give = p_get)
-    or not exists (select 1 from public.swap_people where id = p_other and p_get = any (spare)) then return jsonb_build_object('error', 'gone'); end if;
-  insert into public.swap_trades (a, b, give, got) values (p_id, p_other, p_give, p_get);
-  update public.swap_people set spare = public.swap_less(spare, p_give), at = now() where id = p_id;
-  update public.swap_people set spare = public.swap_less(spare, p_get) where id = p_other;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -140,6 +125,6 @@ begin
 end $$;
 
 revoke all on function public.swap_code_ok(text), public.swap2_auth(text, text, text), public.swap2_list(text), public.swap2_login(text, text, text, boolean, text),
-  public.swap2_save(text, text, text, int[], int[]), public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text), public.swap2_lead(text, text, text, text, text), public.swap_less(int[], int) from public, anon, authenticated;
+  public.swap2_save(text, text, text, int[], int[]), public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text), public.swap2_lead(text, text, text, text, text) from public, anon, authenticated;
 grant execute on function public.swap2_list(text), public.swap2_login(text, text, text, boolean, text), public.swap2_save(text, text, text, int[], int[]),
   public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text), public.swap2_lead(text, text, text, text, text) to anon;
