@@ -37,24 +37,25 @@ begin
     'at', floor(extract(epoch from at) * 1000))) from public.swap_people), '[]'::jsonb));
 end $$;
 
--- p_new true = join, false = log in. Eight wrong passwords lock that name for 10 minutes.
+-- p_new true = join, false = log in. Players log in with name and UID; the guild lead needs a password. Eight wrong passwords lock that name for 10 minutes.
 create or replace function public.swap2_login(p_code text, p_name text, p_pass text, p_new boolean, p_uid text default null) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare n text := regexp_replace(trim(normalize(p_name, NFKC)), '\s+', ' ', 'g'); k text; t text; h text; r public.swap_people;
 begin
   if not public.swap_code_ok(p_code) then return jsonb_build_object('error', 'code'); end if;
-  if n is null or p_pass is null or length(n) not between 1 and 24 or length(p_pass) not between 6 and 40 or p_uid !~ '^\d{6,12}$' then return jsonb_build_object('error', 'input'); end if;
+  if n is null or length(n) not between 1 and 24 or length(p_pass) not between 6 and 40 or p_uid !~ '^\d{6,12}$' or (p_pass is null and p_uid is null) then return jsonb_build_object('error', 'input'); end if;
   k := lower(n); t := encode(extensions.gen_random_bytes(24), 'hex'); h := encode(sha256(convert_to(t, 'UTF8')), 'hex');
-  -- hashed first, so long passwords are not cut at bcrypt's 72 bytes
+  -- p_pass is null for everyone except the guild lead. Hashed first, so long passwords are not cut at bcrypt's 72 bytes
   p_pass := encode(sha256(convert_to(p_pass, 'UTF8')), 'hex');
   if p_new then
     if (select count(*) from public.swap_people) >= 300 then return jsonb_build_object('error', 'full'); end if;
-    insert into public.swap_people (id, name, uid, pass, tokens) values (k, n, coalesce(p_uid, ''), extensions.crypt(p_pass, extensions.gen_salt('bf')), array[h]) on conflict do nothing;
+    insert into public.swap_people (id, name, uid, pass, tokens) values (k, n, coalesce(p_uid, ''), extensions.crypt(coalesce(p_pass, t), extensions.gen_salt('bf')), array[h]) on conflict do nothing;
     if not found then return jsonb_build_object('error', 'taken'); end if;
   else
     select * into r from public.swap_people where id = k for update;
     if not found then return jsonb_build_object('error', 'none'); end if;
     if r.locked > now() then return jsonb_build_object('error', 'locked'); end if;
-    if r.pass <> extensions.crypt(p_pass, r.pass) then
+    if r.lead and p_pass is null then return jsonb_build_object('error', 'lead_pass'); end if;
+    if (p_pass is null and r.uid <> p_uid) or (p_pass is not null and r.pass <> extensions.crypt(p_pass, r.pass)) then
       update public.swap_people set fails = case when r.fails >= 7 then 0 else r.fails + 1 end,
         locked = case when r.fails >= 7 then now() + interval '10 minutes' end where id = k;
       return jsonb_build_object('error', 'pin');
