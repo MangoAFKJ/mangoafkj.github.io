@@ -129,3 +129,30 @@ revoke all on function public.swap_code_ok(text), public.swap2_auth(text, text, 
   public.swap2_save(text, text, text, int[], int[]), public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text), public.swap2_lead(text, text, text, text, text) from public, anon, authenticated;
 grant execute on function public.swap2_list(text), public.swap2_login(text, text, text, boolean, text), public.swap2_save(text, text, text, int[], int[]),
   public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text), public.swap2_lead(text, text, text, text, text) to anon;
+
+-- Players who have all 72 cards (1 Jan 2027): saved with their list, so others see they can only gift.
+alter table public.swap_people add column if not exists all72 boolean not null default false;
+create or replace function public.swap2_list(p_code text) returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.swap_code_ok(p_code) then return jsonb_build_object('error', 'code'); end if;
+  return jsonb_build_object('players', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'uid', uid, 'lead', lead, 'spare', spare, 'need', need, 'all', all72,
+    'at', floor(extract(epoch from at) * 1000))) from public.swap_people), '[]'::jsonb));
+end $$;
+create or replace function public.swap2_save(p_code text, p_id text, p_token text, p_spare int[], p_need int[]) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare a text := public.swap2_auth(p_code, p_id, p_token); s int[]; n int[];
+begin
+  if a <> 'ok' then return jsonb_build_object('error', a); end if;
+  select coalesce(array_agg(distinct x), '{}') into s from unnest(p_spare) x where x between 1 and 72;
+  select coalesce(array_agg(distinct x), '{}') into n from unnest(p_need) x where x between 1 and 72 and not (x = any (s));
+  update public.swap_people set spare = s, need = n, all72 = all72 and cardinality(n) = 0, at = now() where id = p_id;
+  return jsonb_build_object('ok', true);
+end $$;
+create or replace function public.swap2_all(p_code text, p_id text, p_token text) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare a text := public.swap2_auth(p_code, p_id, p_token);
+begin
+  if a <> 'ok' then return jsonb_build_object('error', a); end if;
+  update public.swap_people set all72 = true, need = '{}', at = now() where id = p_id;
+  return jsonb_build_object('ok', true);
+end $$;
+revoke all on function public.swap2_all(text, text, text) from public, anon, authenticated;
+grant execute on function public.swap2_all(text, text, text) to anon;
