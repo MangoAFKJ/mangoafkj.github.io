@@ -10,7 +10,7 @@ insert into public.swap_config values (1,
 
 -- id = the name in lower case. pass is a bcrypt hash; tokens are hashes of the logins on each phone (newest 5).
 create table if not exists public.swap_people (
-  id text primary key, name text not null, pass text not null, tokens text[] not null default '{}',
+  id text primary key, name text not null, uid text not null default '', pass text not null, tokens text[] not null default '{}',
   spare int[] not null default '{}', need int[] not null default '{}',
   at timestamptz not null default now(), fails int not null default 0, locked timestamptz);
 
@@ -32,22 +32,22 @@ end $$;
 create or replace function public.swap2_list(p_code text) returns jsonb language plpgsql stable security definer set search_path = '' as $$
 begin
   if not public.swap_code_ok(p_code) then return jsonb_build_object('error', 'code'); end if;
-  return jsonb_build_object('players', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'spare', spare, 'need', need,
+  return jsonb_build_object('players', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'uid', uid, 'spare', spare, 'need', need,
     'at', floor(extract(epoch from at) * 1000))) from public.swap_people), '[]'::jsonb));
 end $$;
 
 -- p_new true = join, false = log in. Eight wrong passwords lock that name for 10 minutes.
-create or replace function public.swap2_login(p_code text, p_name text, p_pass text, p_new boolean) returns jsonb language plpgsql security definer set search_path = '' as $$
+create or replace function public.swap2_login(p_code text, p_name text, p_pass text, p_new boolean, p_uid text default null) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare n text := regexp_replace(trim(normalize(p_name, NFKC)), '\s+', ' ', 'g'); k text; t text; h text; r public.swap_people;
 begin
   if not public.swap_code_ok(p_code) then return jsonb_build_object('error', 'code'); end if;
-  if n is null or p_pass is null or length(n) not between 1 and 24 or length(p_pass) not between 6 and 40 then return jsonb_build_object('error', 'input'); end if;
+  if n is null or p_pass is null or length(n) not between 1 and 24 or length(p_pass) not between 6 and 40 or p_uid !~ '^\d{6,12}$' then return jsonb_build_object('error', 'input'); end if;
   k := lower(n); t := encode(extensions.gen_random_bytes(24), 'hex'); h := encode(sha256(convert_to(t, 'UTF8')), 'hex');
   -- hashed first, so long passwords are not cut at bcrypt's 72 bytes
   p_pass := encode(sha256(convert_to(p_pass, 'UTF8')), 'hex');
   if p_new then
     if (select count(*) from public.swap_people) >= 300 then return jsonb_build_object('error', 'full'); end if;
-    insert into public.swap_people (id, name, pass, tokens) values (k, n, extensions.crypt(p_pass, extensions.gen_salt('bf')), array[h]) on conflict do nothing;
+    insert into public.swap_people (id, name, uid, pass, tokens) values (k, n, coalesce(p_uid, ''), extensions.crypt(p_pass, extensions.gen_salt('bf')), array[h]) on conflict do nothing;
     if not found then return jsonb_build_object('error', 'taken'); end if;
   else
     select * into r from public.swap_people where id = k for update;
@@ -61,6 +61,16 @@ begin
     update public.swap_people set fails = 0, locked = null, tokens = (array_prepend(h, tokens))[1:5] where id = k;
   end if;
   return jsonb_build_object('ok', true, 'id', k, 'token', t);
+end $$;
+
+-- The UID is only shown to guild mates so they can find each other. It is not used to log in.
+create or replace function public.swap2_uid(p_code text, p_id text, p_token text, p_uid text) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare a text := public.swap2_auth(p_code, p_id, p_token);
+begin
+  if a <> 'ok' then return jsonb_build_object('error', a); end if;
+  if p_uid is null or p_uid !~ '^\d{6,12}$' then return jsonb_build_object('error', 'input'); end if;
+  update public.swap_people set uid = p_uid where id = p_id;
+  return jsonb_build_object('ok', true);
 end $$;
 
 create or replace function public.swap2_save(p_code text, p_id text, p_token text, p_spare int[], p_need int[]) returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -97,7 +107,7 @@ begin
   delete from public.swap_people where id = p_id; return jsonb_build_object('ok', true);
 end $$;
 
-revoke all on function public.swap_code_ok(text), public.swap2_auth(text, text, text), public.swap2_list(text), public.swap2_login(text, text, text, boolean),
-  public.swap2_save(text, text, text, int[], int[]), public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text) from public, anon, authenticated;
-grant execute on function public.swap2_list(text), public.swap2_login(text, text, text, boolean), public.swap2_save(text, text, text, int[], int[]),
-  public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text) to anon;
+revoke all on function public.swap_code_ok(text), public.swap2_auth(text, text, text), public.swap2_list(text), public.swap2_login(text, text, text, boolean, text),
+  public.swap2_save(text, text, text, int[], int[]), public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text) from public, anon, authenticated;
+grant execute on function public.swap2_list(text), public.swap2_login(text, text, text, boolean, text), public.swap2_save(text, text, text, int[], int[]),
+  public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text) to anon;
