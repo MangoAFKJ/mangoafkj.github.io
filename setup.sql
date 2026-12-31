@@ -12,7 +12,8 @@ insert into public.swap_config values (1,
 create table if not exists public.swap_people (
   id text primary key, name text not null, uid text not null default '', pass text not null, tokens text[] not null default '{}',
   spare int[] not null default '{}', need int[] not null default '{}',
-  at timestamptz not null default now(), fails int not null default 0, locked timestamptz);
+  at timestamptz not null default now(), fails int not null default 0, locked timestamptz,
+  lead boolean not null default false); -- lead: set by hand in the table editor; may reset passwords and remove players
 
 -- Nobody reads or writes the tables directly; the page only uses the functions below.
 alter table public.swap_config enable row level security;
@@ -32,7 +33,7 @@ end $$;
 create or replace function public.swap2_list(p_code text) returns jsonb language plpgsql stable security definer set search_path = '' as $$
 begin
   if not public.swap_code_ok(p_code) then return jsonb_build_object('error', 'code'); end if;
-  return jsonb_build_object('players', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'uid', uid, 'spare', spare, 'need', need,
+  return jsonb_build_object('players', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'uid', uid, 'lead', lead, 'spare', spare, 'need', need,
     'at', floor(extract(epoch from at) * 1000))) from public.swap_people), '[]'::jsonb));
 end $$;
 
@@ -100,6 +101,22 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- Guild lead only: give a player a new password (shown once), or remove them.
+create or replace function public.swap2_lead(p_code text, p_id text, p_token text, p_other text, p_act text) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare a text := public.swap2_auth(p_code, p_id, p_token); w text;
+begin
+  if a <> 'ok' then return jsonb_build_object('error', a); end if;
+  if not exists (select 1 from public.swap_people where id = p_id and lead) then return jsonb_build_object('error', 'lead'); end if;
+  if p_other = p_id or p_act is null or p_act not in ('reset', 'remove') then return jsonb_build_object('error', 'input'); end if;
+  if p_act = 'remove' then
+    delete from public.swap_people where id = p_other and not lead;
+    return case when found then jsonb_build_object('ok', true) else jsonb_build_object('error', 'none') end;
+  end if;
+  w := 'card-' || encode(extensions.gen_random_bytes(4), 'hex');
+  update public.swap_people set pass = extensions.crypt(encode(sha256(convert_to(w, 'UTF8')), 'hex'), extensions.gen_salt('bf')), tokens = '{}', fails = 0, locked = null where id = p_other and not lead;
+  return case when found then jsonb_build_object('ok', true, 'pass', w) else jsonb_build_object('error', 'none') end;
+end $$;
+
 create or replace function public.swap2_leave(p_code text, p_id text, p_token text) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare a text := public.swap2_auth(p_code, p_id, p_token);
 begin
@@ -108,6 +125,6 @@ begin
 end $$;
 
 revoke all on function public.swap_code_ok(text), public.swap2_auth(text, text, text), public.swap2_list(text), public.swap2_login(text, text, text, boolean, text),
-  public.swap2_save(text, text, text, int[], int[]), public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text) from public, anon, authenticated;
+  public.swap2_save(text, text, text, int[], int[]), public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text), public.swap2_lead(text, text, text, text, text) from public, anon, authenticated;
 grant execute on function public.swap2_list(text), public.swap2_login(text, text, text, boolean, text), public.swap2_save(text, text, text, int[], int[]),
-  public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text) to anon;
+  public.swap2_done(text, text, text, text, int, int, boolean), public.swap2_leave(text, text, text), public.swap2_uid(text, text, text, text), public.swap2_lead(text, text, text, text, text) to anon;
