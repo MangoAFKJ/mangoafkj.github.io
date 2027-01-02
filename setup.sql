@@ -157,14 +157,14 @@ end $$;
 revoke all on function public.swap2_all(text, text, text) from public, anon, authenticated;
 grant execute on function public.swap2_all(text, text, text) to anon;
 
--- Offers copied from the game's Card Trade chat (2 Jan 2027): ext = true, at = when the offer was posted. Listed for one day only, then deleted at the next login.
+-- Offers copied from the game's Card Trade chat (2 Jan 2027): ext = true, at = when the offer was posted. Other guilds only. Listed for two days, then deleted at the next login. Guild mates (ext = false) are never deleted by age.
 -- Someone who joins with the same name and UID takes their entry over, and it becomes a normal one.
 alter table public.swap_people add column if not exists ext boolean not null default false, add column if not exists guild text not null default '';
 create or replace function public.swap2_list(p_code text) returns jsonb language plpgsql stable security definer set search_path = '' as $$
 begin
   if not public.swap_code_ok(p_code) then return jsonb_build_object('error', 'code'); end if;
   return jsonb_build_object('players', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'uid', uid, 'lead', lead, 'spare', spare, 'need', need, 'all', all72,
-    'ext', ext, 'guild', guild, 'at', floor(extract(epoch from at) * 1000))) from public.swap_people where not ext or at > now() - interval '1 day'), '[]'::jsonb));
+    'ext', ext, 'guild', guild, 'at', floor(extract(epoch from at) * 1000))) from public.swap_people where not ext or at > now() - interval '2 days'), '[]'::jsonb));
 end $$;
 create or replace function public.swap2_login(p_code text, p_name text, p_pass text, p_new boolean, p_uid text default null) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare n text := regexp_replace(trim(normalize(p_name, NFKC)), '\s+', ' ', 'g'); k text; t text; h text; r public.swap_people;
@@ -174,7 +174,7 @@ begin
   k := lower(n); t := encode(extensions.gen_random_bytes(24), 'hex'); h := encode(sha256(convert_to(t, 'UTF8')), 'hex');
   -- p_pass is null for everyone except the guild lead. Hashed first, so long passwords are not cut at bcrypt's 72 bytes
   p_pass := encode(sha256(convert_to(p_pass, 'UTF8')), 'hex');
-  delete from public.swap_people where ext and at < now() - interval '1 day';
+  delete from public.swap_people where ext and at < now() - interval '2 days';
   if p_new then
     if (select count(*) from public.swap_people) >= 300 then return jsonb_build_object('error', 'full'); end if;
     insert into public.swap_people (id, name, uid, pass, tokens) values (k, n, coalesce(p_uid, ''), extensions.crypt(coalesce(p_pass, t), extensions.gen_salt('bf')), array[h]) on conflict do nothing;

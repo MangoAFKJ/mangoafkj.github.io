@@ -89,9 +89,9 @@ const snap=()=>JSON.stringify(db);
 function change(text,fn){const b=snap();fn();store.save();draw();if(text)toast(text,()=>{db=JSON.parse(b);store.save();draw()})}
 async function copy(t,ok){try{await navigator.clipboard.writeText(t);toast(ok)}catch(e){toast('Copy was blocked. The text: '+t)}}
 /* Players with all 72 can't receive a card, so they can't trade. Until gifts open they sit below everyone else, and their list doesn't go stale because it can't change. */
-const wait=p=>!!p.all&&!gift(),hid=p=>Date.now()-seen(p)>(p.ext?1:3)*DAY,has=n=>db.players.filter(p=>p.id!==db.me&&!hid(p)&&p.spare.includes(n)).sort((a,b)=>wait(a)-wait(b)||!!a.ext-!!b.ext||old(a)-old(b)||b.at-a.at);
-/* Offers copied from the game's public Card Trade chat (p.ext): shown for one day, always with a note, below people on the list. */
-const gld=p=>p.ext?`<span class="s m" style="font-weight:500"> ${esc(p.guild)}</span>`:'',extN=p=>`From Card Trade chat, posted ${ago(p.at)}. May be gone, so ask first.`,extBox=p=>p.ext?`<div style="padding-top:0"><p class="s" style="margin:0;border:1px solid var(--gold);border-radius:12px;padding:10px 12px"><b>Not a live list.</b> ${extN(p)} Removed after 1 day.</p></div>`:'';
+const wait=p=>!!p.all&&!gift(),hid=p=>!!p.ext&&Date.now()-seen(p)>2*DAY,has=n=>db.players.filter(p=>p.id!==db.me&&!hid(p)&&p.spare.includes(n)).sort((a,b)=>wait(a)-wait(b)||!!a.ext-!!b.ext||old(a)-old(b)||b.at-a.at);
+/* Offers copied from the game's public Card Trade chat (p.ext, other guilds only): shown for two days, always with a note, below people on the list. Guild mates' lists are never hidden or removed by age; they get the old-list note instead. */
+const gld=p=>p.ext?`<span class="s m" style="font-weight:500"> ${esc(p.guild)}</span>`:'',extN=p=>`From Card Trade chat, posted ${ago(p.at)}. May be gone, so ask first.`,extBox=p=>p.ext?`<div style="padding-top:0"><p class="s" style="margin:0;border:1px solid var(--gold);border-radius:12px;padding:10px 12px"><b>Not a live list.</b> ${extN(p)} Removed after 2 days.</p></div>`:'';
 /* The page only shows who has what and writes the message. The trade itself happens in game or in chat; everyone keeps their own list. */
 const nd=p=>p&&p.need||[],asc=l=>[...l].sort((a,b)=>a-b);
 /* In the game you can only receive a card you don't own, so a real swap needs both sides: they have one I'm missing and I have one they're missing. */
